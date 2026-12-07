@@ -144,8 +144,42 @@ async function runJob(job) {
   }
 }
 
+// Conservative budget, not a documented Scribd limit. Bundle paths are ASCII,
+// so their serialized URL length also measures the request's byte length.
+const MAX_FONT_STYLESHEET_URL_LENGTH = 1800;
+
+function splitFontStylesheetUrl(stylesheetUrl) {
+  if (stylesheetUrl.length <= MAX_FONT_STYLESHEET_URL_LENGTH) return [stylesheetUrl];
+  let url;
+  try { url = new URL(stylesheetUrl); } catch (_) { return [stylesheetUrl]; }
+  const match = url.pathname.match(/^\/([\w-]+)\/((?:[bi]*\d+,)*[bi]*\d+)\/(\d+\/ttfs\.css)$/);
+  if (url.origin !== "https://html.scribdassets.com" || !match) return [stylesheetUrl];
+
+  const prefix = `${url.origin}/${match[1]}/`;
+  const suffix = `/${match[3]}${url.search}${url.hash}`;
+  const batches = [];
+  let batch = [];
+  let length = prefix.length + suffix.length;
+  for (const code of match[2].split(",")) {
+    if (prefix.length + code.length + suffix.length > MAX_FONT_STYLESHEET_URL_LENGTH) {
+      throw new Error("A document font stylesheet cannot fit within the URL length budget.");
+    }
+    if (batch.length && length + 1 + code.length > MAX_FONT_STYLESHEET_URL_LENGTH) {
+      batches.push(`${prefix}${batch.join(",")}${suffix}`);
+      batch = [];
+      length = prefix.length + suffix.length;
+    }
+    length += (batch.length ? 1 : 0) + code.length;
+    batch.push(code);
+  }
+  batches.push(`${prefix}${batch.join(",")}${suffix}`);
+  return batches;
+}
+
 async function loadDocumentFontStyles(stylesheetUrls) {
-  const styles = await Promise.all([...new Set(stylesheetUrls)].map(async stylesheetUrl => {
+  // Normalize here so both linked and metadata-generated bundles are covered.
+  const urls = [...new Set(stylesheetUrls.flatMap(splitFontStylesheetUrl))];
+  const styles = await Promise.all(urls.map(async stylesheetUrl => {
     const css = await fetchBody(
       stylesheetUrl,
       { cache: "force-cache" },
