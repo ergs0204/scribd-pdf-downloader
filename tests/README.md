@@ -13,6 +13,14 @@ regressions cover geometry-backed decoder precedence, CSS-painted page
 rejection, and reuse of repeated character-width font subsets. These tests use
 isolated synthetic browser-API/DOM fixtures and do not request user documents.
 
+`document-fonts.test.cjs` also drives preparation and font loading with 2,500
+declared subsets, both with and without a live stylesheet link. A mock server
+returns HTTP 414 for URLs exceeding the conservative 1,800-character budget.
+The regressions verify complete code/CSS preservation, relative font URL
+resolution, exact length boundaries, query/hash preservation, deduplication,
+unchanged unknown URLs, and fatal stylesheet errors. This budget is not a
+documented Scribd server limit; these are offline tests, not live export checks.
+
 ## Opt-in real-document export
 
 This harness runs the actual `prepareJob -> runJob -> makePdf` path in Chrome,

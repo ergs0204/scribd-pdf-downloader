@@ -92,6 +92,93 @@ test("offscreen renderer loads font CSS and resolves its relative font URLs", as
   assert.match(css, /url\("https:\/\/html\.scribdassets\.com\/doc\/hash\/12\/font6\.ttf"\)/);
 });
 
+test("font URL splitting respects exact boundaries, long codes, and URL suffixes", () => {
+  const { splitFontStylesheetUrl: split } = loadScript("builder.js");
+  const prefix = "https://html.scribdassets.com/example-prefix/";
+  const suffix = "/12/ttfs.css?version=1#fonts";
+  const code = "bi" + "1".repeat(1800 - prefix.length - suffix.length - 4);
+  const exact = `${prefix}${code},2${suffix}`;
+  assert.equal(exact.length, 1800);
+  assert.deepEqual(Array.from(split(exact)), [exact]);
+  assert.deepEqual(Array.from(split(`${prefix}${code},23${suffix}`)), [
+    `${prefix}${code}${suffix}`, `${prefix}23${suffix}`
+  ]);
+  assert.throws(() => split(`${prefix}${"1".repeat(1800)}${suffix}`), /cannot fit/);
+});
+
+test("font loader leaves unknown URLs alone and deduplicates split requests", async () => {
+  const requested = [];
+  const sandbox = loadScript("builder.js", {
+    fetch: async url => {
+      requested.push(url);
+      return { ok: true, text: async () => "" };
+    }
+  });
+  const codes = Array.from({ length: 1000 }, (_, i) => `bi${i}`).join(",");
+  const bundle = `https://html.scribdassets.com/prefix/${codes}/12/ttfs.css`;
+  const unknown = [
+    bundle.replace("html.scribdassets.com", "example.com"),
+    bundle.replace("/prefix/", "/prefix/extra/"),
+    bundle.replace("bi0,", "unknown,")
+  ];
+  for (const url of unknown) assert.deepEqual(Array.from(sandbox.splitFontStylesheetUrl(url)), [url]);
+  const split = Array.from(sandbox.splitFontStylesheetUrl(bundle));
+  await sandbox.loadDocumentFontStyles([bundle, bundle, ...split, ...unknown]);
+  assert.deepEqual(requested, [...split, ...unknown]);
+});
+
+test("font stylesheet failures remain fatal rather than silently dropping fonts", async () => {
+  const sandbox = loadScript("builder.js", {
+    fetch: async url => ({ ok: false, status: 403, statusText: "Forbidden", url })
+  });
+  await assert.rejects(sandbox.loadDocumentFontStyles([
+    "https://html.scribdassets.com/prefix/0,b1/12/ttfs.css"
+  ]), /403 Forbidden/);
+});
+
+for (const linked of [false, true]) {
+  test(`large ${linked ? "linked" : "generated"} font bundles load without HTTP 414`, async () => {
+    const codes = Array.from({ length: 2500 }, (_, i) => `${["", "b", "i", "bi"][i % 4]}${i}`).sort();
+    const bundle = `https://html.scribdassets.com/example-prefix/${codes.join(",")}/12/ttfs.css`;
+    const preview = `docManager.assetPrefix = "example-prefix";
+      ${codes.map(code => {
+        const [, style, id] = code.match(/^([bi]*)(\d+)$/);
+        return `docManager.addFont(${id}, "${style}", "ff${id}", "serif", "normal", "normal");`;
+      }).join("\n")}
+      docManager.addPage({pageNum:1,origWidth:902,origHeight:507,innerPageElem:document.getElementById("page1")});`;
+    const page = { outerHTML: '<div id="page1"></div>' };
+    const root = {
+      getElementById() { return page; },
+      querySelectorAll() { return linked ? [{ href: bundle }] : []; }
+    };
+    const content = loadScript("content.js", {
+      DOMParser: class { parseFromString() { return root; } },
+      document: root,
+      fetch: async url => ({ ok: true, text: async () => preview,
+        json: async () => String(url).includes("csrf_token") ? { csrf_token: "test" } : { token: "test" } })
+    });
+    const job = await content.prepareJob();
+    const requested = [];
+    const builder = loadScript("builder.js", {
+      fetch: async url => {
+        requested.push(url);
+        return { ok: url.length <= 1800, status: 414, statusText: "URI Too Long", url,
+          text: async () => new URL(url).pathname.split("/")[2].split(",")
+            .map(code => `@font-face{font-family:ff${code};src:url(font${code}.ttf)}`).join("\n") };
+      }
+    });
+    const css = await builder.loadDocumentFontStyles(job.fontStylesheets);
+    assert.ok(requested.length > 1);
+    assert.ok(requested.every(url => url.length <= 1800));
+    assert.deepEqual(requested.flatMap(url => new URL(url).pathname.split("/")[2].split(",")), codes);
+    for (const url of requested) {
+      const first = new URL(url).pathname.split("/")[2].split(",")[0];
+      assert.ok(css.includes(new URL(`font${first}.ttf`, url).href));
+    }
+    assert.equal((css.match(/@font-face/g) || []).length, codes.length);
+  });
+}
+
 test("offscreen renderer explicitly loads Scribd fonts before canvas drawing", async () => {
   const loaded = [];
   const textNode = { nodeValue: "Kete rnf`rks" };

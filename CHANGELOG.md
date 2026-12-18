@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased
+
+- Fixed HTTP 414 failures on large font collections (issue #2) by splitting recognized Scribd font stylesheet bundles by complete URL length before fetching. Both linked and metadata-generated bundles are covered; every font code is retained and failed stylesheet requests still stop the export.
+
 ## 1.4.9 - 2026-11-06
 
 - Fixed missing selectable text in merged previews declaring more than 32 font subsets, including the 67-page Vietnamese document `718119075`. All declared subsets are now considered instead of silently truncating the decoder.
